@@ -1,0 +1,8 @@
+{
+  "name": "capcut-mcp",
+  "owner": { "name": "Dallenlol" },
+  "description": "Editing skills for the CapCut MCP",
+  "plugins": [
+    { "name": "capcut-editing", "source": "./", "description": "How to cut car edits, commercials, talking videos and behind-the-scenes videos in CapCut" }
+  ]
+}

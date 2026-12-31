@@ -1,0 +1,4 @@
+target/
+work/
+*.mov
+.DS_Store

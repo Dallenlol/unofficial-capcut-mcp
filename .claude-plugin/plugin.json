@@ -1,0 +1,17 @@
+{
+  "name": "capcut-editing",
+  "version": "0.1.0",
+  "description": "CapCut editing skills for Claude: car edits, commercials, talking videos and behind the scenes. Made for the unofficial CapCut MCP",
+  "author": {
+    "name": "Dallenlol"
+  },
+  "repository": "https://github.com/Dallenlol/unofficial-capcut-mcp",
+  "license": "MIT",
+  "keywords": [
+    "capcut",
+    "capcut-mcp",
+    "video-editing",
+    "claude-skills",
+    "mcp"
+  ]
+}

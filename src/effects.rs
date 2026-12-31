@@ -1,0 +1,132 @@
+//! CapCut's own catalogue of transitions, effects and filters, read from the copy it keeps on this machine.
+
+use crate::draft::user_data;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::PathBuf, process::Command};
+
+#[derive(Debug, Clone)]
+pub struct Effect {
+    pub id: String,
+    pub name: String,
+    pub pro: bool,
+    /// Where CapCut keeps it.
+    pub path: String,
+    /// CapCut has downloaded it.
+    pub ready: bool,
+    /// CapCut's own length for it.
+    pub duration_us: Option<u64>,
+    /// Sliders and their starting values, 0 to 1.
+    pub settings: Vec<(String, f64)>,
+    /// What CapCut calls its record.
+    pub record: &'static str,
+}
+
+pub const KINDS: [&str; 13] =
+    ["transition", "filter", "effect", "sticker", "text_effect", "font", "clip_in", "clip_out", "clip_combo", "text_in", "text_out", "text_loop", "text_caption"];
+
+/// CapCut's type numbers for a kind, and the animation slot where one number covers several.
+fn codes(kind: &str) -> Result<(&'static [u64], &'static str)> {
+    Ok(match kind {
+        "transition" => (&[19], ""),
+        "filter" => (&[12], ""),
+        "effect" => (&[7, 8], ""),
+        "sticker" => (&[2], ""),
+        "text_effect" => (&[1], ""),
+        "font" => (&[10], ""),
+        "clip_in" => (&[13], "video_in"),
+        "clip_out" => (&[13], "video_out"),
+        "clip_combo" => (&[13], "video_group"),
+        "text_in" => (&[18], "in"),
+        "text_out" => (&[18], "out"),
+        "text_loop" => (&[18], "loop"),
+        "text_caption" => (&[18], "caption"),
+        _ => bail!("there is no kind \"{kind}\"; use {}", KINDS.join(", ")),
+    })
+}
+
+fn catalogue(types: &[u64]) -> Result<Vec<Value>> {
+    let base = user_data().join("Cache/ressdk_db");
+    // CapCut keeps one database per app setup; the one it touched last is current.
+    let db: PathBuf = std::fs::read_dir(&base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("rp.db"))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .max()
+        .map(|x| x.1)
+        .ok_or_else(|| anyhow!("CapCut's effect list isn't on this machine yet; open CapCut once"))?;
+    // macOS ships sqlite3, so no database library is needed. The numbers are our own constants.
+    let test: Vec<String> = types.iter().map(|t| format!("instr(response_body, '\"effect_type\":{t},') > 0")).collect();
+    let sql = format!("select response_body as b from http_cache where {}", test.join(" or "));
+    // CapCut may be writing to it, so wait for a turn. Without its -wal file, SQLite can only read it when told nothing will change.
+    let still = !db.with_extension("db-wal").exists();
+    let path = db.to_string_lossy().replace('%', "%25").replace('?', "%3f").replace('#', "%23").replace(' ', "%20");
+    let file = format!("file:{path}{}", if still { "?immutable=1" } else { "" });
+    let out = Command::new("/usr/bin/sqlite3").args(["-readonly", "-json", "-cmd", ".timeout 5000"]).arg(file).arg(sql).output().context("could not read CapCut's effect list")?;
+    ensure!(out.status.success(), "could not read CapCut's effect list: {}", String::from_utf8_lossy(&out.stderr).trim());
+    if out.stdout.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows: Vec<Value> = serde_json::from_slice(&out.stdout)?;
+    Ok(rows.iter().filter_map(|r| serde_json::from_str(r["b"].as_str()?).ok()).collect())
+}
+
+fn inner(v: &Value) -> Value {
+    v.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
+}
+
+fn walk(v: &Value, types: &[u64], slot: &str, out: &mut BTreeMap<String, Effect>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(a) = m.get("common_attr") {
+                let (id, ty) = (a["effect_id"].as_str().unwrap_or("").to_owned(), a["effect_type"].as_u64().unwrap_or(0));
+                let mine = |k: &str| m.get(k).is_some_and(|x| x["animation_type"] == slot);
+                if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && types.contains(&ty) && (slot.is_empty() || mine("animation") || mine("text_animation")) {
+                    let sdk = inner(&a["sdk_extra"]);
+                    let md5 = a["md5"].as_str().filter(|m| m.len() == 32 && m.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("");
+                    let dir = user_data().join(if ty == 2 { "Cache/artistEffect" } else { "Cache/effect" }).join(&id).join(md5);
+                    let settings = sdk["setting"]["effect_adjust_params"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| Some((p["effect_key"].as_str()?.to_owned(), p["default"].as_f64().unwrap_or(0.0))))
+                        .collect();
+                    out.entry(id.clone()).or_insert(Effect {
+                        id,
+                        name: a["title"].as_str().unwrap_or("").trim().to_owned(),
+                        pro: inner(&a["business_info"]["json_str"])["is_vip"] == true,
+                        ready: !md5.is_empty() && dir.is_dir(),
+                        path: dir.to_string_lossy().into_owned(),
+                        duration_us: sdk["setting"]["animation_duration"].as_f64().filter(|d| (0.1..=60.0).contains(d)).map(|d| (d * 1e6) as u64),
+                        settings,
+                        record: if ty == 8 { "face_effect" } else { "video_effect" },
+                    });
+                }
+            }
+            m.values().for_each(|x| walk(x, types, slot, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| walk(x, types, slot, out)),
+        _ => {}
+    }
+}
+
+pub fn all(kind: &str) -> Result<Vec<Effect>> {
+    let (types, slot) = codes(kind)?;
+    let mut out = BTreeMap::new();
+    for page in catalogue(types)? {
+        walk(&page, types, slot, &mut out);
+    }
+    let mut v: Vec<Effect> = out.into_values().collect();
+    v.sort_by(|a, b| (!a.ready, a.pro, &a.name).cmp(&(!b.ready, b.pro, &b.name)));
+    Ok(v)
+}
+
+/// By id, or by name. Names repeat in CapCut, so prefer one that is downloaded, then one that is free.
+pub fn find(kind: &str, name: &str) -> Result<Effect> {
+    all(kind)?
+        .into_iter()
+        .find(|e| e.id == name || e.name.eq_ignore_ascii_case(name.trim()))
+        .ok_or_else(|| anyhow!("CapCut's list has no {kind} called \"{name}\"; see list_effects"))
+}
