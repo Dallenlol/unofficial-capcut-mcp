@@ -3,10 +3,11 @@
 //! Each record copies one CapCut 10.2 saved itself (see FORMAT.md).
 
 use super::*;
-use crate::effects::{self, Effect};
+use crate::{
+    effects::{self, Effect},
+    os,
+};
 use std::fs;
-
-const APP: &str = "/Applications/CapCut.app/Contents/Resources";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -140,7 +141,7 @@ pub fn blend_name(resource: &str) -> Option<&'static str> {
 }
 
 fn blends() -> Result<Vec<Value>> {
-    let v: Value = serde_json::from_slice(&fs::read(format!("{APP}/MixMode/MixMode.json")).context("CapCut's blend modes weren't found")?)?;
+    let v: Value = serde_json::from_slice(&fs::read(os::resources()?.join("MixMode/MixMode.json")).context("CapCut's blend modes weren't found")?)?;
     Ok(v["resourceList"].as_array().cloned().unwrap_or_default())
 }
 
@@ -162,7 +163,7 @@ impl Ctx<'_> {
             // CapCut fetches these by id when the project opens, but not text effects or fonts.
             ensure!(!matches!(kind, "text_effect" | "font"), "\"{}\" isn't downloaded yet. In CapCut, click it once in its panel, then try again", e.name);
             e.path.clear();
-            self.warn(&format!("CapCut will download \"{}\" when the project is opened, so this Mac needs to be online then.", e.name));
+            self.warn(&format!("CapCut will download \"{}\" when the project is opened, so this {} needs to be online then.", e.name, os::COMPUTER));
         }
         if e.pro {
             crate::plan::need_pro(&format!("\"{}\"", e.name))?;
@@ -284,7 +285,7 @@ impl Ctx<'_> {
                 let config = json!({"width": w, "height": h, "centerX": k.x, "centerY": k.y, "rotation": k.rotation, "feather": percent("feather", k.feather)?,
                     "expansion": 0.0, "roundCorner": percent("round_corner", k.round_corner)?, "invert": k.invert, "aspectRatio": even});
                 Some(json!({"id": uid(), "type": "mask", "category": "video", "category_name": "", "category_id": "", "panel": "", "is_old_version": false,
-                    "resource_id": res, "constant_material_id": uid(), "name": name, "resource_type": ty, "path": path.to_string_lossy(), "position_info": "",
+                    "resource_id": res, "constant_material_id": uid(), "name": name, "resource_type": ty, "path": os::text(path), "position_info": "",
                     "config": config, "platform": "all", "loader_work_space": "", "track_segment": "", "contour_path": null, "source_platform": 0,
                     "text_config": {"content": "", "font_name": "", "font_path": "", "font_resource_id": "", "font_size": 15.0, "bold_width": 0.0, "italic_degree": 0,
                         "has_underline": false, "line_gap": 0.0, "char_spacing": 0.0, "align_type": 15, "scale": 1.0}}))
@@ -304,7 +305,7 @@ impl Ctx<'_> {
             None => None,
             Some(k) => {
                 rgb(&k.color)?;
-                Some(json!({"id": uid(), "type": "chroma", "color": format!("{}FF", k.color.to_uppercase()), "path": format!("{APP}/Chroma2"), "resource_id": "",
+                Some(json!({"id": uid(), "type": "chroma", "color": format!("{}FF", k.color.to_uppercase()), "path": os::text(os::resources()?.join("Chroma2")), "resource_id": "",
                     "intensity_value": percent("strength", k.strength.unwrap_or(20.0))?, "shadow_value": percent("shadow", k.shadow.unwrap_or(0.0))?,
                     "edge_smooth_value": percent("edge_smooth", k.edge_smooth.unwrap_or(0.0))?, "spill_value": percent("spill", k.spill.unwrap_or(0.0))?,
                     "should_transfer_color": true, "version": "v2"}))
@@ -344,7 +345,7 @@ impl Ctx<'_> {
             let key = BLENDS.iter().find(|b| b.0 == mode).ok_or_else(|| anyhow!("there is no blend mode \"{mode}\"; use normal, {}", BLENDS.map(|b| b.0).join(", ")))?.1;
             let b = blends()?.into_iter().find(|b| b["nameId"] == key).ok_or_else(|| anyhow!("this CapCut has no blend mode \"{mode}\""))?;
             Some(json!({"id": uid(), "type": "mix_mode", "sub_type": "none", "effect_id": b["effectId"], "resource_id": b["resourceId"], "name": key,
-                "path": format!("{APP}/MixMode/{}", str_of(&b["path"])), "value": 1.0, "visible": true, "platform": "all", "source_platform": 0, "apply_target_type": 0, "version": ""}))
+                "path": os::text(os::resources()?.join("MixMode").join(str_of(&b["path"]))), "value": 1.0, "visible": true, "platform": "all", "source_platform": 0, "apply_target_type": 0, "version": ""}))
         };
         self.wear(at, "effects", |m| m["type"] == "mix_mode", new)
     }

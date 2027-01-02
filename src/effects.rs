@@ -1,9 +1,10 @@
 //! CapCut's own catalogue of transitions, effects and filters, read from the copy it keeps on this machine.
 
 use crate::draft::user_data;
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf, process::Command};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone)]
 pub struct Effect {
@@ -57,20 +58,26 @@ fn catalogue(types: &[u64]) -> Result<Vec<Value>> {
         .max()
         .map(|x| x.1)
         .ok_or_else(|| anyhow!("CapCut's effect list isn't on this machine yet; open CapCut once"))?;
-    // macOS ships sqlite3, so no database library is needed. The numbers are our own constants.
+    // The numbers are our own constants.
     let test: Vec<String> = types.iter().map(|t| format!("instr(response_body, '\"effect_type\":{t},') > 0")).collect();
     let sql = format!("select response_body as b from http_cache where {}", test.join(" or "));
     // CapCut may be writing to it, so wait for a turn. Without its -wal file, SQLite can only read it when told nothing will change.
     let still = !db.with_extension("db-wal").exists();
-    let path = db.to_string_lossy().replace('%', "%25").replace('?', "%3f").replace('#', "%23").replace(' ', "%20");
-    let file = format!("file:{path}{}", if still { "?immutable=1" } else { "" });
-    let out = Command::new("/usr/bin/sqlite3").args(["-readonly", "-json", "-cmd", ".timeout 5000"]).arg(file).arg(sql).output().context("could not read CapCut's effect list")?;
-    ensure!(out.status.success(), "could not read CapCut's effect list: {}", String::from_utf8_lossy(&out.stderr).trim());
-    if out.stdout.is_empty() {
-        return Ok(vec![]);
-    }
-    let rows: Vec<Value> = serde_json::from_slice(&out.stdout)?;
-    Ok(rows.iter().filter_map(|r| serde_json::from_str(r["b"].as_str()?).ok()).collect())
+    let path = crate::os::text(&db).replace('%', "%25").replace('?', "%3f").replace('#', "%23").replace(' ', "%20");
+    let file = format!("file:{}{path}{}", if path.starts_with('/') { "" } else { "///" }, if still { "?immutable=1" } else { "" });
+    let read = || -> rusqlite::Result<Vec<Value>> {
+        let list = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)?;
+        list.busy_timeout(Duration::from_secs(5))?;
+        let mut pages = list.prepare(&sql)?;
+        let mut rows = pages.query([])?;
+        let mut out = vec![];
+        while let Some(row) = rows.next()? {
+            // Some answers CapCut keeps aren't JSON. They hold no effects.
+            out.extend(row.get_ref(0)?.as_bytes().ok().and_then(|b| serde_json::from_slice(b).ok()));
+        }
+        Ok(out)
+    };
+    read().context("could not read CapCut's effect list")
 }
 
 fn inner(v: &Value) -> Value {
@@ -98,7 +105,7 @@ fn walk(v: &Value, types: &[u64], slot: &str, out: &mut BTreeMap<String, Effect>
                         name: a["title"].as_str().unwrap_or("").trim().to_owned(),
                         pro: inner(&a["business_info"]["json_str"])["is_vip"] == true,
                         ready: !md5.is_empty() && dir.is_dir(),
-                        path: dir.to_string_lossy().into_owned(),
+                        path: crate::os::text(&dir),
                         duration_us: sdk["setting"]["animation_duration"].as_f64().filter(|d| (0.1..=60.0).contains(d)).map(|d| (d * 1e6) as u64),
                         settings,
                         record: if ty == 8 { "face_effect" } else { "video_effect" },

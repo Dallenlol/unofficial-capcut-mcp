@@ -1,7 +1,10 @@
 //! Every colour control in CapCut 10.2's Adjust panel. Values are the numbers CapCut shows.
 //! Confirmed by moving each control in CapCut and reading what it saved (see FORMAT.md).
 
-use crate::draft::{uid, user_data};
+use crate::{
+    draft::{uid, user_data},
+    os::text,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -191,7 +194,7 @@ pub fn apply(doc: &mut Value, refs: &[String], c: &Color) -> Result<Vec<String>>
         return Ok(refs);
     }
     let path = engine()?;
-    let (path, lumi) = (path.to_string_lossy().into_owned(), path.join("lumi_hub_path").to_string_lossy().into_owned());
+    let (path, lumi) = (text(&path), text(path.join("lumi_hub_path")));
     let add = |doc: &mut Value, refs: &mut Vec<String>, list: &str, m: Value| -> Result<()> {
         refs.push(m["id"].as_str().unwrap_or_default().to_owned());
         if doc["materials"][list].is_null() {
@@ -282,14 +285,12 @@ pub fn apply(doc: &mut Value, refs: &[String], c: &Color) -> Result<Vec<String>>
             ensure!((0.0..=100.0).contains(&v), "LUT intensity must be 0 to 100");
             let (file, name) = install_lut(&l.path)?;
             let m = json!({"id": uid(), "effect_id": "", "resource_id": "", "name": name, "type": "lut", "sub_type": "none",
-                "path": format!("{file};{LUT_ENGINE}"), "value": v / 100.0, "visible": true, "platform": "all", "source_platform": 1, "version": ""});
+                "path": format!("{file};{}", crate::os::lut_engine()?), "value": v / 100.0, "visible": true, "platform": "all", "source_platform": 1, "version": ""});
             add(doc, &mut refs, "effects", m)?;
         }
     }
     Ok(refs)
 }
-
-const LUT_ENGINE: &str = "/Applications/CapCut.app/Contents/MacOS/../Resources/DefaultAdjustBundle/FC";
 
 /// Copies a .cube into CapCut's LUT folder, so the project keeps working if the original moves.
 fn install_lut(path: &str) -> Result<(String, String)> {
@@ -310,7 +311,7 @@ fn install_lut(path: &str) -> Result<(String, String)> {
         fs::write(&dest, bytes)?;
     }
     register_lut(&dir, &dest, path, name, stem)?;
-    Ok((dest.to_string_lossy().into_owned(), name.to_owned()))
+    Ok((text(&dest), name.to_owned()))
 }
 
 /// Adds the LUT to CapCut's own menu, so its name shows on the clip and the user can pick it elsewhere.
@@ -320,19 +321,19 @@ fn register_lut(dir: &std::path::Path, dest: &std::path::Path, origin: &str, nam
     let list = user_data().join("Resources/Lut/LutImportCfg.json");
     let mut v: Value = if list.exists() { serde_json::from_slice(&fs::read(&list)?).map_err(|_| anyhow!("CapCut's LUT list is damaged"))? } else { json!([]) };
     let rows = v.as_array_mut().ok_or_else(|| anyhow!("CapCut's LUT list is damaged"))?;
-    let file = dest.to_string_lossy();
-    if rows.iter().any(|r| r["path"] == file.as_ref()) || crate::draft::capcut_running()? {
+    let file = text(dest);
+    if rows.iter().any(|r| r["path"] == file) || crate::draft::capcut_running()? {
         return Ok(());
     }
     let image = dir.join(format!("{stem}.jpeg"));
     // Only a thumbnail, so a failure here doesn't matter.
-    let _ = std::process::Command::new(crate::media::tool("ffmpeg"))
+    let _ = std::process::Command::new(crate::os::tool("ffmpeg"))
         .current_dir(dir)
         .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=size=200x200:rate=1", "-frames:v", "1", "-vf"])
         .arg(format!("lut3d='{}'", name.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "'\\\\\\''")))
         .arg(&image)
         .status();
-    rows.push(json!({"imagePath": image.to_string_lossy(), "originPath": origin, "path": file, "title": name}));
+    rows.push(json!({"imagePath": text(&image), "originPath": text(origin), "path": file, "title": name}));
     crate::draft::write_atomic(&list, &serde_json::to_vec_pretty(&v)?)
 }
 

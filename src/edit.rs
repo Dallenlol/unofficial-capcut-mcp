@@ -702,7 +702,7 @@ impl Ctx<'_> {
     /// Turns a CapCut font name into its file.
     fn font(&mut self, st: &TextStyle) -> Result<TextStyle> {
         let mut st = st.clone();
-        if let Some(name) = st.font.as_deref().filter(|f| !f.starts_with('/')) {
+        if let Some(name) = st.font.as_deref().filter(|f| !std::path::Path::new(f).is_absolute()) {
             let e = crate::effects::find("font", name)?;
             ensure!(e.ready, "the font \"{}\" isn't downloaded yet. In CapCut, pick it once in a text's font list, then try again", e.name);
             if e.pro {
@@ -1392,7 +1392,7 @@ fn restyle(mut m: Value, text: Option<&str>, style: Option<&TextStyle>) -> Resul
     if let Some(f) = &st.font {
         let p = std::path::Path::new(f);
         ensure!(p.is_absolute() && p.is_file(), "there is no font file at {f}");
-        base["font"] = json!({"id": "", "path": f});
+        base["font"] = json!({"id": "", "path": crate::os::text(f)});
         m["font_path"] = json!(f);
         m["font_name"] = json!(p.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
     }

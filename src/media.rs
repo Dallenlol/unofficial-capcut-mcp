@@ -1,16 +1,9 @@
 //! Facts about source files, read with ffprobe/ffmpeg.
 
+use crate::os::{self, GET_FFMPEG, tool};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-/// Apps launched from the Dock don't get Homebrew on PATH, so look there too.
-pub fn tool(name: &str) -> PathBuf {
-    ["/opt/homebrew/bin", "/usr/local/bin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()).unwrap_or_else(|| name.into())
-}
+use std::{path::Path, process::Command};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Media {
@@ -42,7 +35,7 @@ pub fn probe(path: &str) -> Result<Media> {
         .args(["-v", "error", "-show_streams", "-show_format", "-of", "json", "-i"])
         .arg(p)
         .output()
-        .context("ffprobe could not be run; install ffmpeg (brew install ffmpeg)")?;
+        .with_context(|| format!("ffprobe could not be run; install ffmpeg ({GET_FFMPEG})"))?;
     ensure!(out.status.success(), "{path} can't be read as media: {}", String::from_utf8_lossy(&out.stderr).trim());
     let j: Value = serde_json::from_slice(&out.stdout)?;
     let streams = j["streams"].as_array().cloned().unwrap_or_default();
@@ -79,7 +72,7 @@ pub fn probe(path: &str) -> Result<Media> {
         .unwrap_or(0.0);
     Ok(Media {
         name: p.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("{path} has an unreadable name"))?.to_owned(),
-        path: path.to_owned(),
+        path: os::text(path),
         kind,
         duration_us: (secs * 1e6).round() as u64,
         audio_us: (audio.and_then(|a| num(&a["duration"])).or_else(|| num(&j["format"]["duration"])).unwrap_or(secs) * 1e6).round() as u64,
@@ -117,7 +110,7 @@ pub fn silences(path: &str, below_db: f64, shortest: f64, length: f64) -> Result
 }
 
 fn ffmpeg_log(path: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(tool("ffmpeg")).args(["-hide_banner", "-nostdin", "-i"]).arg(path).args(args).output().context("ffmpeg could not be run; install it with brew install ffmpeg")?;
+    let out = Command::new(tool("ffmpeg")).args(["-hide_banner", "-nostdin", "-i"]).arg(path).args(args).output().with_context(|| format!("ffmpeg could not be run; install it with {GET_FFMPEG}"))?;
     let log = String::from_utf8_lossy(&out.stderr).into_owned();
     ensure!(out.status.success(), "ffmpeg failed on {path}: {}", log.lines().last().unwrap_or(""));
     Ok(log)

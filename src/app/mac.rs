@@ -1,7 +1,8 @@
 //! Operates the CapCut app itself, for what a project file can't do: opening a project, exporting, and any other button.
 //! It has a pointer of its own, so the user can keep working, and needs macOS's Accessibility permission.
 
-use crate::{draft, media, plan};
+use super::{Act, Button, VIEW, exported, movies, rendered};
+use crate::{draft, os, plan};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use core_foundation::{
     array::CFArray,
@@ -18,8 +19,6 @@ use core_graphics::{
     window::{self, CGWindowID},
 };
 use foreign_types::ForeignType;
-use schemars::JsonSchema;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     ffi::c_void,
@@ -47,9 +46,6 @@ static SET_WINDOW_LOCATION: LazyLock<Option<unsafe extern "C" fn(*mut c_void, CG
 static POINTER: Mutex<CGPoint> = Mutex::new(CGPoint { x: 0.0, y: 0.0 });
 
 const BUNDLE: &str = "com.lemon.lvoverseas";
-/// Pictures of the window are this wide, and click positions use the same scale.
-const VIEW: f64 = 1400.0;
-
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
@@ -509,7 +505,7 @@ fn picture(dir: &Path, corner: CGPoint, k: f64) -> Result<Vec<u8>> {
     let main = (0..windows.len()).max_by(|a, b| area(&windows[*a].1).total_cmp(&area(&windows[*b].1))).context("CapCut has no window on screen")?;
     let main = windows.remove(main);
     windows.insert(0, main);
-    let mut join = Command::new(media::tool("ffmpeg"));
+    let mut join = Command::new(os::tool("ffmpeg"));
     join.args(["-v", "error", "-nostdin"]);
     let mut filter = String::new();
     for (n, (id, r)) in windows.iter().enumerate() {
@@ -557,38 +553,6 @@ pub fn look() -> Result<(Vec<u8>, Value)> {
         out["warning"] = json!("CapCut is on another desktop, or the user is in a full-screen app, so macOS redraws it late: this picture can be out of date and clicks in its panels can be lost. Use apply_edits, or ask the user to put CapCut on the desktop they are using. Their windows can cover it");
     }
     Ok((picture?, out))
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "do", deny_unknown_fields)]
-pub enum Act {
-    /// Press something by the name look_at_capcut gave it, or at a position in its picture.
-    Click {
-        name: Option<String>,
-        x: Option<f64>,
-        y: Option<f64>,
-        /// left (default), right or double.
-        #[serde(default)]
-        button: Button,
-    },
-    /// Hold at `from`, move to `to`, let go. Each is [x, y] in look_at_capcut's picture.
-    Drag { from: [f64; 2], to: [f64; 2] },
-    /// Positive scrolls down.
-    Scroll { x: f64, y: f64, lines: i32 },
-    /// Type into whatever has the text cursor.
-    Type { text: String },
-    /// Such as "space", "escape", "cmd+z" or "shift+left".
-    Key { key: String },
-    Wait { seconds: f64 },
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Button {
-    #[default]
-    Left,
-    Right,
-    Double,
 }
 
 /// Splits "cmd+shift+z" into its key code and held keys.
@@ -730,17 +694,6 @@ fn step(a: &Act) -> Result<()> {
     Ok(())
 }
 
-fn movies() -> PathBuf {
-    draft::user_data().parent().map(PathBuf::from).unwrap_or_default()
-}
-
-/// Bytes CapCut has rendered so far. It works in a hidden folder next to the finished file.
-fn rendered(folder: &Path) -> u64 {
-    let files = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().collect::<Vec<_>>();
-    let size = |f: &std::fs::DirEntry| f.metadata().map_or(0, |m| m.len());
-    files(folder).iter().map(|f| if f.file_name().to_string_lossy().starts_with(".__capcut_export") { files(&f.path()).iter().map(size).sum() } else { size(f) }).sum()
-}
-
 /// Exports with the settings CapCut used last, and returns the file.
 pub fn export(name: &str) -> Result<PathBuf> {
     stay_behind(|| render(name))
@@ -772,13 +725,7 @@ fn render(name: &str) -> Result<PathBuf> {
         sleep(Duration::from_millis(500));
     }
     close_export_window()?;
-    let folder = folder_now;
-    std::fs::read_dir(&folder)?
-        .flatten()
-        .filter(|f| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= started))
-        .map(|f| f.path())
-        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(name) && (n.ends_with(".mp4") || n.ends_with(".mov"))))
-        .ok_or_else(|| anyhow!("CapCut says it exported, but no new file is in {}", folder.display()))
+    exported(&folder_now, name, started)
 }
 
 #[cfg(test)]

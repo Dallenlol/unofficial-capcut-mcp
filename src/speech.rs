@@ -1,4 +1,4 @@
-//! Speech to text on this Mac, with a time for every word. Nothing is uploaded.
+//! Speech to text on this computer, with a time for every word. Nothing is uploaded.
 
 use crate::{draft::state_dir, media};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -13,7 +13,7 @@ pub fn transcribe(path: &str, language: Option<&str>, vocabulary: Option<&str>) 
     ensure!(m.has_audio, "{path} has no sound");
     let model = state_dir().join("models").join(MODEL);
     ensure!(model.is_file(), "the speech model is missing. Download https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{MODEL} (1.6 GB) to {}", model.display());
-    let out = Command::new(media::tool("ffmpeg"))
+    let out = Command::new(crate::os::tool("ffmpeg"))
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])

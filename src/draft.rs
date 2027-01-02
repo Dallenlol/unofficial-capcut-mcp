@@ -1,13 +1,13 @@
 //! CapCut projects on disk: find, load, create, save safely, back up, restore.
 //! Layout learned from CapCut 10.2.0-beta3 itself (see FORMAT.md).
 
+use crate::os::{self, DRAFT};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -22,22 +22,17 @@ pub fn now_us() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
 }
 
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-}
-
 pub fn user_data() -> PathBuf {
-    std::env::var_os("CAPCUT_USER_DATA").map_or_else(|| home().join("Movies/CapCut/User Data"), PathBuf::from)
+    std::env::var_os("CAPCUT_USER_DATA").map_or_else(os::user_data, PathBuf::from)
 }
 
 pub fn root() -> PathBuf {
-    user_data().join("Projects/com.lveditor.draft")
+    os::projects(&user_data())
 }
 
 /// Our own files (backups, last-written snapshots) stay outside CapCut's folders.
 pub fn state_dir() -> PathBuf {
-    std::env::var_os("CAPCUT_MCP_STATE")
-        .map_or_else(|| home().join("Library/Application Support/capcut-mcp"), PathBuf::from)
+    std::env::var_os("CAPCUT_MCP_STATE").map_or_else(os::state_dir, PathBuf::from)
 }
 
 /// Held while projects are written ("projects") or the mouse is used ("mouse"), so agents take turns even across several servers.
@@ -55,29 +50,26 @@ fn check_name(name: &str) -> Result<()> {
         !name.trim().is_empty() && name.len() <= 200 && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0', '\n']),
         "\"{name}\" is not a valid project name"
     );
+    // Windows can't make folders with these names.
+    ensure!(!cfg!(windows) || !(name.contains(['<', '>', '"', '|', '?', '*']) || name.ends_with(['.', ' '])), "\"{name}\" has characters Windows doesn't allow in a folder name");
     Ok(())
 }
 
 pub fn dir_of(name: &str) -> Result<PathBuf> {
     check_name(name)?;
     let dir = root().join(name);
-    ensure!(dir.join("draft_info.json").is_file(), "no CapCut project called \"{name}\"; use list_projects to see the names");
+    ensure!(dir.join(DRAFT).is_file(), "no CapCut project called \"{name}\"; use list_projects to see the names");
     Ok(dir)
 }
 
 pub fn capcut_running() -> Result<bool> {
-    let out = Command::new("/usr/bin/pgrep").args(["-x", "CapCut"]).output().context("could not check whether CapCut is running")?;
-    Ok(out.status.success())
+    os::capcut_running()
 }
 
 /// CapCut holds `.locked` open while a project is open. A leftover file nobody holds means nothing.
 pub fn is_open(dir: &Path) -> Result<bool> {
     let lock = dir.join(".locked");
-    if !lock.exists() {
-        return Ok(false);
-    }
-    let out = Command::new("/usr/sbin/lsof").arg("-t").arg("--").arg(&lock).output().context("could not check whether the project is open")?;
-    Ok(!out.stdout.is_empty())
+    Ok(lock.exists() && os::is_held(&lock)?)
 }
 
 fn read_json(path: &Path) -> Result<(Value, String)> {
@@ -114,18 +106,18 @@ pub struct Project {
 impl Project {
     pub fn load(name: &str) -> Result<Self> {
         let dir = dir_of(name)?;
-        let (doc, revision) = read_json(&dir.join("draft_info.json"))?;
+        let (doc, revision) = read_json(&dir.join(DRAFT))?;
         ensure!(doc["tracks"].is_array() && doc["materials"].is_object(), "\"{name}\" does not look like a CapCut timeline");
         Ok(Self { name: name.to_owned(), dir, doc, revision })
     }
 
     /// Every copy of the timeline CapCut keeps for this project.
     fn copies(&self) -> Vec<PathBuf> {
-        let mut out = vec![self.dir.join("draft_info.json"), self.dir.join("template-2.tmp")];
+        let mut out = vec![self.dir.join(DRAFT), self.dir.join("template-2.tmp")];
         if let Some(id) = self.doc["id"].as_str().filter(|s| uuid::Uuid::parse_str(s).is_ok()) {
             let tl = self.dir.join("Timelines").join(id);
             if tl.is_dir() {
-                out.extend([tl.join("draft_info.json"), tl.join("template-2.tmp")]);
+                out.extend([tl.join(DRAFT), tl.join("template-2.tmp")]);
             }
         }
         out
@@ -134,7 +126,7 @@ impl Project {
     /// Returns the backup's name and anything the user should know. Call it while holding the "projects" turn.
     pub fn save(&mut self) -> Result<(String, Vec<String>)> {
         ensure!(!is_open(&self.dir)?, "\"{}\" is open in CapCut. Close it there first, or CapCut would overwrite this change. Nothing was saved", self.name);
-        let (_, on_disk) = read_json(&self.dir.join("draft_info.json"))?;
+        let (_, on_disk) = read_json(&self.dir.join(DRAFT))?;
         ensure!(on_disk == self.revision, "\"{}\" changed since it was read. Read the timeline again. Nothing was saved", self.name);
         let backup = self.backup()?;
         let now = now_us();
@@ -153,7 +145,7 @@ impl Project {
             }
         }
         // The project is saved from here on, so later trouble is a warning and not a failure.
-        self.revision = read_json(&self.dir.join("draft_info.json"))?.1;
+        self.revision = read_json(&self.dir.join(DRAFT))?.1;
         let mut warnings = vec![];
         if is_open(&self.dir).unwrap_or(false) {
             warnings.push(format!("\"{}\" was opened in CapCut during the save, so CapCut may write over this change. Close it, then read the timeline again.", self.name));
@@ -180,8 +172,8 @@ impl Project {
         if !capcut_running()? {
             let path = root().join("root_meta_info.json");
             if let Ok((mut list, _)) = read_json(&path) {
-                let here = self.dir.to_string_lossy();
-                for row in list["all_draft_store"].as_array_mut().into_iter().flatten().filter(|r| r["draft_fold_path"] == here.as_ref()) {
+                let here = os::text(&self.dir);
+                for row in list["all_draft_store"].as_array_mut().into_iter().flatten().filter(|r| r["draft_fold_path"].as_str().is_some_and(|f| os::text(f) == here)) {
                     row["tm_duration"] = duration.clone();
                     row["tm_draft_modified"] = json!(now);
                 }
@@ -205,7 +197,7 @@ impl Project {
         let dir = self.backup_dir();
         fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
         let id = format!("{}.json", now_us());
-        fs::copy(self.dir.join("draft_info.json"), dir.join(&id)).context("could not back up the project, so nothing was changed")?;
+        fs::copy(self.dir.join(DRAFT), dir.join(&id)).context("could not back up the project, so nothing was changed")?;
         let mut all = self.backups();
         while all.len() > KEEP_BACKUPS {
             // The oldest is the project as it was before this tool touched it, so that one stays.
@@ -249,7 +241,7 @@ pub fn list() -> Result<Value> {
     let mut out = vec![];
     for e in fs::read_dir(root()).with_context(|| format!("CapCut's project folder was not found at {}", root().display()))?.flatten() {
         let (dir, Ok(name)) = (e.path(), e.file_name().into_string()) else { continue };
-        if name.starts_with('.') || !dir.join("draft_info.json").is_file() {
+        if name.starts_with('.') || !dir.join(DRAFT).is_file() {
             continue;
         }
         let meta = read_json(&dir.join("draft_meta_info.json")).map(|x| x.0).unwrap_or_default();
@@ -276,8 +268,9 @@ pub fn create(name: &str, width: u32, height: u32, fps: f64) -> Result<Project> 
 
     let mut blank: Value = serde_json::from_str(BLANK)?;
     let (timeline, now) = (uid(), now_us());
-    let folder = dir.to_string_lossy().into_owned();
+    let folder = os::text(&dir);
     let mut doc = blank["draft"].take();
+    os::stamp(&mut doc);
     doc["id"] = json!(timeline);
     doc["fps"] = json!(fps);
     doc["canvas_config"] = json!({ "ratio": ratio(width, height), "width": width, "height": height, "background": null });
@@ -289,19 +282,19 @@ pub fn create(name: &str, width: u32, height: u32, fps: f64) -> Result<Project> 
         x["draft_id"] = json!(draft_id);
         x["draft_name"] = json!(name);
         x["draft_fold_path"] = json!(folder);
-        x["draft_root_path"] = json!(root().to_string_lossy());
+        x["draft_root_path"] = json!(os::text(root()));
         x["tm_draft_create"] = json!(now);
         x["tm_draft_modified"] = json!(now);
     }
     row["draft_cover"] = json!(format!("{folder}/draft_cover.jpg"));
-    row["draft_json_file"] = json!(format!("{folder}/draft_info.json"));
+    row["draft_json_file"] = json!(format!("{folder}/{DRAFT}"));
 
     // Read the home list first: if it is damaged, stop before making anything.
     let list_path = root().join("root_meta_info.json");
     let mut list = if list_path.exists() {
         read_json(&list_path)?.0
     } else {
-        json!({"all_draft_store":[],"draft_ids":0,"root_path":root().to_string_lossy()})
+        json!({"all_draft_store":[],"draft_ids":0,"root_path":os::text(root())})
     };
     list["all_draft_store"].as_array_mut().ok_or_else(|| anyhow!("CapCut's project list is damaged"))?.insert(0, row);
     list["draft_ids"] = json!(list["draft_ids"].as_u64().unwrap_or(0) + 1);
@@ -313,7 +306,7 @@ pub fn create(name: &str, width: u32, height: u32, fps: f64) -> Result<Project> 
         fs::create_dir_all(&tl)?;
         let body = serde_json::to_vec(&doc)?;
         for d in [&tmp, &tl] {
-            fs::write(d.join("draft_info.json"), &body)?;
+            fs::write(d.join(DRAFT), &body)?;
             fs::write(d.join("template-2.tmp"), &body)?;
         }
         fs::write(tmp.join("draft_meta_info.json"), serde_json::to_vec(&meta)?)?;

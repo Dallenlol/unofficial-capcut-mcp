@@ -18,12 +18,12 @@ pub fn find(path: &str, from: f64, to: Option<f64>) -> Result<Value> {
     let end = to.unwrap_or(from + 120.0).min(m.duration_us.max(m.audio_us) as f64 / 1e6);
     ensure!(from >= 0.0 && end - from >= 4.0, "give at least 4 seconds of music");
     ensure!(end - from <= 900.0, "that is over 15 minutes; give `from` and `to`");
-    let out = Command::new(media::tool("ffmpeg"))
+    let out = Command::new(crate::os::tool("ffmpeg"))
         .args(["-v", "error", "-nostdin", "-ss", &from.to_string(), "-t", &(end - from).to_string(), "-i"])
         .arg(path)
         .args(["-vn", "-ac", "1", "-ar", &RATE.to_string(), "-f", "f32le", "-"])
         .output()
-        .context("ffmpeg could not be run; install it with brew install ffmpeg")?;
+        .with_context(|| format!("ffmpeg could not be run; install it with {}", crate::os::GET_FFMPEG))?;
     ensure!(out.status.success(), "ffmpeg could not read {}: {}", m.name, String::from_utf8_lossy(&out.stderr).trim());
     let sound: Vec<f32> = out.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let b = track(&sound).with_context(|| format!("no beat was found in {}", m.name))?;

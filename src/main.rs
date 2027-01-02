@@ -7,6 +7,7 @@ mod draft;
 mod edit;
 mod effects;
 mod media;
+mod os;
 mod plan;
 mod read;
 mod speech;
@@ -250,7 +251,7 @@ impl Server {
         run(move || text(beats::find(&p.0.path, p.0.from.unwrap_or(0.0), p.0.to)?)).await
     }
 
-    #[tool(description = "Write out what is said in a file, with [word, start, end] in seconds of the source file for each word. Runs on this Mac. Use it for captions and for cutting on speech. To caption a trimmed or sped-up clip, convert with: at + (word time - source_in) / speed.")]
+    #[tool(description = "Write out what is said in a file, with [word, start, end] in seconds of the source file for each word. Runs on this computer. Use it for captions and for cutting on speech. To caption a trimmed or sped-up clip, convert with: at + (word time - source_in) / speed.")]
     async fn transcribe(&self, p: Parameters<Transcribe>) -> CallToolResult {
         run(move || text(speech::transcribe(&p.0.path, p.0.language.as_deref(), p.0.vocabulary.as_deref())?)).await
     }
