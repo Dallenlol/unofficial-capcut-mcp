@@ -1,10 +1,14 @@
 //! CapCut's own catalogue of transitions, effects and filters, read from the copy it keeps on this machine.
 
-use crate::draft::user_data;
-use anyhow::{Context, Result, anyhow, bail};
+use crate::{draft::user_data, os};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
 
 #[derive(Debug, Clone)]
 pub struct Effect {
@@ -46,38 +50,39 @@ fn codes(kind: &str) -> Result<(&'static [u64], &'static str)> {
     })
 }
 
+/// What CapCut's own server told it about these kinds, newest first. CapCut keeps one database per app setup and starts another now and then,
+/// with the older ones still holding most of the list.
 fn catalogue(types: &[u64]) -> Result<Vec<Value>> {
     let base = user_data().join("Cache/ressdk_db");
-    // CapCut keeps one database per app setup; the one it touched last is current.
-    let db: PathBuf = std::fs::read_dir(&base)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path().join("rp.db"))
-        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
-        .max()
-        .map(|x| x.1)
-        .ok_or_else(|| anyhow!("CapCut's effect list isn't on this machine yet; open CapCut once"))?;
+    let mut all: Vec<(SystemTime, PathBuf)> =
+        std::fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path().join("rp.db")).filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).collect();
+    ensure!(!all.is_empty(), "CapCut's effect list isn't on this {} yet; open CapCut once", os::COMPUTER);
+    all.sort_by(|a, b| b.cmp(a));
     // The numbers are our own constants.
     let test: Vec<String> = types.iter().map(|t| format!("instr(response_body, '\"effect_type\":{t},') > 0")).collect();
-    let sql = format!("select response_body as b from http_cache where {}", test.join(" or "));
+    let sql = format!("select response_body from http_cache where {}", test.join(" or "));
+    let mut pages = vec![];
+    for (_, db) in all {
+        pages.extend(read(&db, &sql).context("could not read CapCut's effect list")?);
+    }
+    Ok(pages)
+}
+
+fn read(db: &Path, sql: &str) -> rusqlite::Result<Vec<Value>> {
     // CapCut may be writing to it, so wait for a turn. Without its -wal file, SQLite can only read it when told nothing will change.
     let still = !db.with_extension("db-wal").exists();
-    let path = crate::os::text(&db).replace('%', "%25").replace('?', "%3f").replace('#', "%23").replace(' ', "%20");
+    let path = os::text(db).replace('%', "%25").replace('?', "%3f").replace('#', "%23").replace(' ', "%20");
     let file = format!("file:{}{path}{}", if path.starts_with('/') { "" } else { "///" }, if still { "?immutable=1" } else { "" });
-    let read = || -> rusqlite::Result<Vec<Value>> {
-        let list = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)?;
-        list.busy_timeout(Duration::from_secs(5))?;
-        let mut pages = list.prepare(&sql)?;
-        let mut rows = pages.query([])?;
-        let mut out = vec![];
-        while let Some(row) = rows.next()? {
-            // Some answers CapCut keeps aren't JSON. They hold no effects.
-            out.extend(row.get_ref(0)?.as_bytes().ok().and_then(|b| serde_json::from_slice(b).ok()));
-        }
-        Ok(out)
-    };
-    read().context("could not read CapCut's effect list")
+    let list = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)?;
+    list.busy_timeout(Duration::from_secs(5))?;
+    let mut question = list.prepare(sql)?;
+    let mut rows = question.query([])?;
+    let mut out = vec![];
+    while let Some(row) = rows.next()? {
+        // Some answers CapCut keeps aren't JSON. They hold no effects.
+        out.extend(row.get_ref(0)?.as_bytes().ok().and_then(|b| serde_json::from_slice(b).ok()));
+    }
+    Ok(out)
 }
 
 fn inner(v: &Value) -> Value {
@@ -105,7 +110,7 @@ fn walk(v: &Value, types: &[u64], slot: &str, out: &mut BTreeMap<String, Effect>
                         name: a["title"].as_str().unwrap_or("").trim().to_owned(),
                         pro: inner(&a["business_info"]["json_str"])["is_vip"] == true,
                         ready: !md5.is_empty() && dir.is_dir(),
-                        path: crate::os::text(&dir),
+                        path: os::text(&dir),
                         duration_us: sdk["setting"]["animation_duration"].as_f64().filter(|d| (0.1..=60.0).contains(d)).map(|d| (d * 1e6) as u64),
                         settings,
                         record: if ty == 8 { "face_effect" } else { "video_effect" },
@@ -125,6 +130,7 @@ pub fn all(kind: &str) -> Result<Vec<Effect>> {
     for page in catalogue(types)? {
         walk(&page, types, slot, &mut out);
     }
+    ensure!(!out.is_empty(), "CapCut hasn't loaded its list for \"{kind}\" on this {} yet. Open that panel in CapCut once, then try again", os::COMPUTER);
     let mut v: Vec<Effect> = out.into_values().collect();
     v.sort_by(|a, b| (!a.ready, a.pro, &a.name).cmp(&(!b.ready, b.pro, &b.name)));
     Ok(v)

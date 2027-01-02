@@ -1,7 +1,7 @@
 //! Operates the CapCut app itself, for what a project file can't do: opening a project, exporting, and any other button.
 //! It has a pointer of its own, so the user can keep working, and needs macOS's Accessibility permission.
 
-use super::{Act, Button, VIEW, exported, movies, rendered};
+use super::{Act, Button, HEADLESS, VIEW, exported, movies, rendered};
 use crate::{draft, os, plan};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use core_foundation::{
@@ -33,8 +33,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-/// Whether CapCut stays behind the user's other windows. On unless the MCP settings say otherwise.
-static HEADLESS: LazyLock<bool> = LazyLock::new(|| !matches!(std::env::var("CAPCUT_HEADLESS").unwrap_or_default().to_lowercase().as_str(), "0" | "false" | "off" | "no"));
 /// The field of an event that says which window it belongs to. Apple doesn't document it.
 const WINDOW_NUMBER: u32 = 51;
 /// Apple doesn't document this function either, so look for it instead of failing to start without it.

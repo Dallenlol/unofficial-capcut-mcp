@@ -26,6 +26,7 @@ pub fn user_said() -> bool {
 }
 
 /// Keeps what CapCut's window showed, unless the user already said.
+#[cfg(target_os = "macos")]
 pub fn seen(sells_pro: bool) -> Result<()> {
     if user_said() { Ok(()) } else { save(if sells_pro { "seen free" } else { "unknown" }) }
 }

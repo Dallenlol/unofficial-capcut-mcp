@@ -88,9 +88,8 @@ pub fn resources() -> Result<PathBuf> {
     Ok(version()?.1.join("Resources"))
 }
 
-pub fn lut_engine() -> Result<String> {
-    Ok(super::text(resources()?.join("DefaultAdjustBundle/FC")))
-}
+/// LUTs are drawn by the colour engine CapCut downloads, as all other colour is.
+pub const LUT_ENGINE: Option<&str> = None;
 
 /// The blank project came from a newer CapCut for Mac. Mark it as made here, or this CapCut can take it for a project from the future.
 pub fn stamp(draft: &mut Value) {

@@ -11,22 +11,26 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{close, export, learn_plan, look, open_project, operate};
 
+#[cfg(target_os = "macos")]
 use crate::draft;
 use anyhow::{Result, anyhow};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::SystemTime,
 };
 
+/// Whether CapCut stays behind the user's other windows. On unless the MCP settings say otherwise.
+static HEADLESS: LazyLock<bool> = LazyLock::new(|| !matches!(std::env::var("CAPCUT_HEADLESS").unwrap_or_default().to_lowercase().as_str(), "0" | "false" | "off" | "no"));
 /// Pictures of the window are this wide, and click positions use the same scale.
 const VIEW: f64 = 1400.0;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "do", deny_unknown_fields)]
 pub enum Act {
-    /// Press something by the name look_at_capcut gave it, or at a position in its picture.
+    /// Press something by the name look_at_capcut gave it, or at a position in its picture. On Windows nothing has a name, so give x and y.
     Click {
         name: Option<String>,
         x: Option<f64>,
@@ -55,6 +59,7 @@ pub enum Button {
     Double,
 }
 
+#[cfg(target_os = "macos")]
 fn movies() -> PathBuf {
     draft::user_data().parent().map(PathBuf::from).unwrap_or_default()
 }

@@ -36,10 +36,8 @@ pub fn resources() -> Result<PathBuf> {
     Ok("/Applications/CapCut.app/Contents/Resources".into())
 }
 
-/// The same place, spelled the way CapCut spells it in a LUT record.
-pub fn lut_engine() -> Result<String> {
-    Ok("/Applications/CapCut.app/Contents/MacOS/../Resources/DefaultAdjustBundle/FC".into())
-}
+/// What draws a LUT, spelled the way CapCut spells it in a LUT record.
+pub const LUT_ENGINE: Option<&str> = Some("/Applications/CapCut.app/Contents/MacOS/../Resources/DefaultAdjustBundle/FC");
 
 /// The blank project was made by this system's CapCut, so it needs no changes.
 pub fn stamp(_draft: &mut serde_json::Value) {}

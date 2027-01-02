@@ -256,6 +256,20 @@ pub fn list() -> Result<Value> {
     Ok(json!({ "capcut_running": capcut_running()?, "projects": out }))
 }
 
+/// Makes a project the first on CapCut's home page. CapCut must be closed, because it keeps the list in memory.
+#[cfg(windows)]
+pub fn put_first(name: &str) -> Result<()> {
+    let _turn = take_turn("projects")?;
+    let (here, path) = (os::text(dir_of(name)?), root().join("root_meta_info.json"));
+    let (mut list, _) = read_json(&path)?;
+    let rows = list["all_draft_store"].as_array_mut().ok_or_else(|| anyhow!("CapCut's project list is damaged"))?;
+    let at = rows.iter().position(|r| r["draft_fold_path"].as_str().is_some_and(|f| os::text(f) == here));
+    let mut row = rows.remove(at.ok_or_else(|| anyhow!("\"{name}\" isn't on CapCut's home page"))?);
+    row["tm_draft_modified"] = json!(now_us());
+    rows.insert(0, row);
+    write_atomic(&path, &serde_json::to_vec(&list)?)
+}
+
 pub fn create(name: &str, width: u32, height: u32, fps: f64) -> Result<Project> {
     check_name(name)?;
     ensure!((16..=8192).contains(&width) && (16..=8192).contains(&height), "width and height must be 16 to 8192");

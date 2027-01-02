@@ -3,7 +3,7 @@
 
 use crate::{
     draft::{uid, user_data},
-    os::text,
+    os::{LUT_ENGINE, text},
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use schemars::JsonSchema;
@@ -283,9 +283,16 @@ pub fn apply(doc: &mut Value, refs: &[String], c: &Color) -> Result<Vec<String>>
         if !l.path.is_empty() {
             let v = l.intensity.unwrap_or(100.0);
             ensure!((0.0..=100.0).contains(&v), "LUT intensity must be 0 to 100");
+            let (engine, lumi) = match LUT_ENGINE {
+                Some(e) => (e.to_owned(), String::new()),
+                None => engine().map(|e| (text(&e), text(e.join("lumi_hub_path"))))?,
+            };
             let (file, name) = install_lut(&l.path)?;
-            let m = json!({"id": uid(), "effect_id": "", "resource_id": "", "name": name, "type": "lut", "sub_type": "none",
-                "path": format!("{file};{}", crate::os::lut_engine()?), "value": v / 100.0, "visible": true, "platform": "all", "source_platform": 1, "version": ""});
+            let mut m = json!({"id": uid(), "effect_id": "", "resource_id": "", "name": name, "type": "lut", "sub_type": "none",
+                "path": format!("{file};{engine}"), "value": v / 100.0, "visible": true, "platform": "all", "source_platform": 1, "version": ""});
+            if !lumi.is_empty() {
+                m["lumi_hub_path"] = json!(lumi);
+            }
             add(doc, &mut refs, "effects", m)?;
         }
     }
